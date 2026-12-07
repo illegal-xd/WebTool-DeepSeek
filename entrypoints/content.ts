@@ -14,6 +14,7 @@ import type { TemplateOverrides } from '../core/templates/overrides';
 import type { InjectionEvent } from '../core/inject/events';
 import { buildAutoContinuationPrompt, type ContinuationToolResult } from '../core/templates/prompts';
 import { extractMemoryCandidates } from '../core/memory/extractor';
+import { acquireAutoRequestSlot, subscribeRequestGuardConfig } from '../core/request-guard';
 
 const BLOCK_CLASS = 'dpp-tool-block';
 const BLOCK_STYLE_ID = 'dpp-tool-block-css';
@@ -170,6 +171,14 @@ export default defineContentScript({
 
     currentToolDescriptors = toolDescriptors ?? [];
     applyAutoContinueConfig(memoryConfig);
+    // 总开关关闭时立即作废已挂起的续聊，否则它仍会被下一个请求消费掉。
+    subscribeRequestGuardConfig((guard) => {
+      if (guard.autoRequestsEnabled) return;
+      clearPendingContinuation();
+      isAutoContinuing = false;
+      continuationRound = 0;
+      currentTurnResults.length = 0;
+    });
     syncToMainWorld({
       memories: memories ?? [],
       skills: skills ?? [],
@@ -1305,19 +1314,21 @@ async function triggerAutoContinue(prompt: string) {
   // 1. 标记续聊中（TURN_START 时不重置续聊计数）。
   isAutoContinuing = true;
 
-  // 2. 人类级延迟（2–5s 随机）：流一结束就 250ms 内发下一条是典型的机器人时序。
-  //    严格等间隔同样是机器特征，所以用随机区间。
+  // 2. 统一闸门：受「设置 → 自动请求」总开关与最小间隔约束。
+  //    间隔由闸门统一施加（含抖动），这里不再单独 sleep，避免两处节流叠加。
   const sessionIdBeforeWait = getCurrentChatSessionId();
   const turnSeqBeforeWait = turnSeq;
-  await new Promise((resolve) => setTimeout(resolve, 2000 + Math.random() * 3000));
+  const allowed = await acquireAutoRequestSlot();
 
-  // 3. 等待期间用户可能切了对话、自己发了消息或关掉了开关：此时放弃，不发任何请求。
+  // 3. 等待期间用户可能关掉了总开关、切了对话或自己发了消息：此时放弃，不发任何请求。
   if (
-    !autoContinueEnabled
+    !allowed
+    || !autoContinueEnabled
     || getCurrentChatSessionId() !== sessionIdBeforeWait
     || turnSeq !== turnSeqBeforeWait
   ) {
     isAutoContinuing = false;
+    clearPendingContinuation();
     return;
   }
 

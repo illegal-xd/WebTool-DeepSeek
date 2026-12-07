@@ -1,39 +1,17 @@
 import type { ConversationMessage, ConversationSession } from '../types';
+import { AutoRequestDisabledError, acquireAutoRequestSlot } from '../request-guard';
 
 const API_BASE = 'https://chat.deepseek.com/api/v0';
 /** 页面请求未上报真实版本时的兜底值。 */
 const FALLBACK_APP_VERSION = '2.0.0';
-/** 会话列表最多翻 20 页：这些是私有 Web 接口，无限翻页等同脚本抓取。 */
-const MAX_SESSION_PAGES = 20;
-/** 私有 Web 接口的最小请求间隔：分页/删除/重命名/历史统一排队，避免突发连发。 */
-const API_MIN_INTERVAL_MS = 600;
-/** 额外随机抖动：严格等间隔本身就是机器特征。 */
-const API_JITTER_MS = 900;
+/** 会话列表最多翻 10 页：这些是私有 Web 接口，翻页越多越像脚本抓取。 */
+const MAX_SESSION_PAGES = 10;
 
-let lastApiRequestAt = 0;
-/** FIFO 队列：并发调用按到达顺序排队，不会同时通过节流闸门。 */
-let apiQueue: Promise<void> = Promise.resolve();
 /** 上一次会话列表是否因为页数上限被截断（供 UI 提示，避免「旧会话凭空消失」）。 */
 let lastSessionListTruncated = false;
 
 export function getLastSessionListTruncated(): boolean {
   return lastSessionListTruncated;
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-async function waitForApiSlot(): Promise<void> {
-  const slot = apiQueue.then(async () => {
-    const gap = API_MIN_INTERVAL_MS + Math.random() * API_JITTER_MS;
-    const wait = lastApiRequestAt + gap - Date.now();
-    if (wait > 0) await sleep(wait);
-    lastApiRequestAt = Date.now();
-  });
-  // 队列本身不因单次失败而卡死
-  apiQueue = slot.catch(() => {});
-  return slot;
 }
 
 /**
@@ -65,7 +43,12 @@ function getToken(): string | null {
   }
 }
 
-async function deepseekApi<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+async function deepseekApi<T>(
+  path: string,
+  method = 'GET',
+  body?: unknown,
+  options?: { automatic?: boolean },
+): Promise<T> {
   const token = getToken();
   if (!token) throw new Error('未找到 userToken，请先登录 DeepSeek');
 
@@ -74,7 +57,11 @@ async function deepseekApi<T>(path: string, method = 'GET', body?: unknown): Pro
   const appVersion = getAppVersion();
   const requestUrl = `${API_BASE}${path}`;
 
-  await waitForApiSlot();
+  // 统一闸门：用户操作触发的请求（列表/删除/改名）不受总开关约束，但仍按最小间隔节流；
+  // 自动触发的请求额外受总开关约束。
+  if (!(await acquireAutoRequestSlot({ automatic: options?.automatic !== false }))) {
+    throw new AutoRequestDisabledError();
+  }
 
   const response = await fetch(requestUrl, {
     method,
@@ -174,7 +161,7 @@ export async function listDeepSeekSessions(): Promise<ConversationSession[]> {
       path += `&lte_cursor.updated_at=${encodeURIComponent(updatedAtCursor)}`;
     }
 
-    const data = await deepseekApi<unknown>(path);
+    const data = await deepseekApi<unknown>(path, 'GET', undefined, { automatic: false });
     const pageSessions = extractSessionList(data);
     if (pageSessions.length === 0) break;
 
@@ -198,11 +185,11 @@ export async function listDeepSeekSessions(): Promise<ConversationSession[]> {
 }
 
 export async function deleteDeepSeekSession(id: string): Promise<void> {
-  await deepseekApi('/chat_session/delete', 'POST', { chat_session_id: id });
+  await deepseekApi('/chat_session/delete', 'POST', { chat_session_id: id }, { automatic: false });
 }
 
 export async function renameDeepSeekSession(id: string, title: string): Promise<void> {
-  await deepseekApi('/chat_session/update_title', 'POST', { chat_session_id: id, title });
+  await deepseekApi('/chat_session/update_title', 'POST', { chat_session_id: id, title }, { automatic: false });
 }
 
 function normalizeRole(value: unknown): ConversationMessage['role'] | null {
@@ -301,7 +288,12 @@ function extractHistoryMessages(data: unknown): Record<string, unknown>[] {
 }
 
 export async function getDeepSeekSessionHistory(sessionId: string): Promise<ConversationMessage[]> {
-  const data = await deepseekApi<unknown>(`/chat/history_messages?chat_session_id=${encodeURIComponent(sessionId)}`);// &cache_version=-1
+  const data = await deepseekApi<unknown>(
+    `/chat/history_messages?chat_session_id=${encodeURIComponent(sessionId)}`,
+    'GET',
+    undefined,
+    { automatic: false },
+  );
   return extractHistoryMessages(data)
     .map((item) => normalizeMessage(item, sessionId))
     .filter((item): item is ConversationMessage => item !== null);

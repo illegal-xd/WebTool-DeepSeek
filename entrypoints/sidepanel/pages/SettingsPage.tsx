@@ -3,6 +3,14 @@ import { APP_VERSION } from '../../../config.js';
 import { MEMORY_TOKEN_BUDGET } from '../../../core/constants';
 import { DEFAULT_CUSTOM_MEMORY_PROMPT, type MemoryConfig } from '../../../core/memory/config';
 import { clearExpiredToolExecutionCache } from '../../../core/tool/cache';
+import {
+  DEFAULT_REQUEST_GUARD_CONFIG,
+  MIN_INTERVAL_CEIL_MS,
+  MIN_INTERVAL_FLOOR_MS,
+  getRequestGuardConfig,
+  saveRequestGuardConfig,
+  type RequestGuardConfig,
+} from '../../../core/request-guard';
 import { getFeatureVisibility, setFeatureVisibility, subscribeFeatureVisibility, type FeatureVisibility } from '../feature-visibility';
 import type { BackgroundConfig, McpServerConfig, Memory, SyncConfig, Skill, SystemPromptPreset } from '../../../core/types';
 import { useTheme } from '../../../hooks/useTheme';
@@ -114,6 +122,7 @@ export default function SettingsPage() {
   const [customMemoryEnabled, setCustomMemoryEnabled] = useState(false);
   const [popupDefaultSelectAll, setPopupDefaultSelectAll] = useState(false);
   const [autoContinueEnabled, setAutoContinueEnabled] = useState(false);
+  const [requestGuard, setRequestGuard] = useState<RequestGuardConfig>(DEFAULT_REQUEST_GUARD_CONFIG);
   const [customMemoryPrompt, setCustomMemoryPrompt] = useState(DEFAULT_CUSTOM_MEMORY_PROMPT);
   const [featureVisibility, setFeatureVisibilityState] = useState<FeatureVisibility>(() => getFeatureVisibility());
   const [bgEnabled, setBgEnabled] = useState(false);
@@ -170,9 +179,21 @@ export default function SettingsPage() {
       setAutoContinueEnabled(cfg.autoContinueEnabled === true);
       setCustomMemoryPrompt(cfg.customMemoryPrompt?.trim() ? cfg.customMemoryPrompt : DEFAULT_CUSTOM_MEMORY_PROMPT);
     });
+    getRequestGuardConfig().then(setRequestGuard);
   }, []);
 
   useEffect(() => subscribeFeatureVisibility(setFeatureVisibilityState), []);
+
+  const handleRequestGuardToggle = async (enabled: boolean) => {
+    setRequestGuard(await saveRequestGuardConfig({ autoRequestsEnabled: enabled }));
+  };
+
+  const handleRequestIntervalChange = async (raw: string) => {
+    const seconds = Number(raw);
+    if (!Number.isFinite(seconds)) return;
+    const ms = Math.min(MIN_INTERVAL_CEIL_MS, Math.max(MIN_INTERVAL_FLOOR_MS, Math.round(seconds * 1000)));
+    setRequestGuard(await saveRequestGuardConfig({ minIntervalMs: ms }));
+  };
 
   const handleExpertToggle = async (enabled: boolean) => {
     setExpertMode(enabled);
@@ -182,56 +203,49 @@ export default function SettingsPage() {
     });
   };
 
-  const handleMemoryTokenBudgetChange = async (val: number) => {
-    const clamped = Math.max(500, Math.min(10000, val));
-    setMemoryTokenBudget(clamped);
-    await chrome.runtime.sendMessage({
-      type: 'SET_MEMORY_CONFIG',
-      payload: { tokenBudget: clamped, singleMemoryInjection, customMemoryEnabled, customMemoryPrompt, popupDefaultSelectAll, autoContinueEnabled },
-    });
+  /**
+   * 统一写入记忆配置：以当前 state 为基线做增量 patch。
+   * 原实现 6 个 handler 各自手抄整份 payload，新增字段必须改 6 处且极易漏改。
+   */
+  const patchMemoryConfig = async (patch: Partial<MemoryConfig>) => {
+    const next: MemoryConfig = {
+      tokenBudget: memoryTokenBudget,
+      singleMemoryInjection,
+      customMemoryEnabled,
+      customMemoryPrompt,
+      popupDefaultSelectAll,
+      autoContinueEnabled,
+      ...patch,
+    };
+    if (patch.tokenBudget !== undefined) setMemoryTokenBudget(next.tokenBudget);
+    if (patch.singleMemoryInjection !== undefined) setSingleMemoryInjection(next.singleMemoryInjection);
+    if (patch.customMemoryEnabled !== undefined) setCustomMemoryEnabled(next.customMemoryEnabled);
+    if (patch.customMemoryPrompt !== undefined) setCustomMemoryPrompt(next.customMemoryPrompt);
+    if (patch.popupDefaultSelectAll !== undefined) setPopupDefaultSelectAll(next.popupDefaultSelectAll);
+    if (patch.autoContinueEnabled !== undefined) setAutoContinueEnabled(next.autoContinueEnabled);
+    await chrome.runtime.sendMessage({ type: 'SET_MEMORY_CONFIG', payload: next });
   };
 
-  const handleSingleMemoryInjectionChange = async (enabled: boolean) => {
-    setSingleMemoryInjection(enabled);
-    await chrome.runtime.sendMessage({
-      type: 'SET_MEMORY_CONFIG',
-      payload: { tokenBudget: memoryTokenBudget, singleMemoryInjection: enabled, customMemoryEnabled, customMemoryPrompt, popupDefaultSelectAll, autoContinueEnabled },
-    });
-  };
+  const handleMemoryTokenBudgetChange = (val: number) =>
+    patchMemoryConfig({ tokenBudget: Math.max(500, Math.min(10000, val)) });
 
-  const handlePopupDefaultSelectAllChange = async (enabled: boolean) => {
-    setPopupDefaultSelectAll(enabled);
-    await chrome.runtime.sendMessage({
-      type: 'SET_MEMORY_CONFIG',
-      payload: { tokenBudget: memoryTokenBudget, singleMemoryInjection, customMemoryEnabled, customMemoryPrompt, popupDefaultSelectAll: enabled, autoContinueEnabled },
-    });
-  };
+  const handleSingleMemoryInjectionChange = (enabled: boolean) =>
+    patchMemoryConfig({ singleMemoryInjection: enabled });
 
-  const handleAutoContinueChange = async (enabled: boolean) => {
-    setAutoContinueEnabled(enabled);
-    await chrome.runtime.sendMessage({
-      type: 'SET_MEMORY_CONFIG',
-      payload: { tokenBudget: memoryTokenBudget, singleMemoryInjection, customMemoryEnabled, customMemoryPrompt, popupDefaultSelectAll, autoContinueEnabled: enabled },
-    });
-  };
+  const handlePopupDefaultSelectAllChange = (enabled: boolean) =>
+    patchMemoryConfig({ popupDefaultSelectAll: enabled });
 
-  const handleCustomMemoryEnabledChange = async (enabled: boolean) => {
-    const nextPrompt = customMemoryPrompt.trim() ? customMemoryPrompt : DEFAULT_CUSTOM_MEMORY_PROMPT;
-    setCustomMemoryEnabled(enabled);
-    setCustomMemoryPrompt(nextPrompt);
-    await chrome.runtime.sendMessage({
-      type: 'SET_MEMORY_CONFIG',
-      payload: { tokenBudget: memoryTokenBudget, singleMemoryInjection, customMemoryEnabled: enabled, customMemoryPrompt: nextPrompt, popupDefaultSelectAll, autoContinueEnabled },
-    });
-  };
+  const handleAutoContinueChange = (enabled: boolean) =>
+    patchMemoryConfig({ autoContinueEnabled: enabled });
 
-  const handleCustomMemoryPromptChange = async (prompt: string) => {
-    setCustomMemoryPrompt(prompt);
-    await chrome.runtime.sendMessage({
-      type: 'SET_MEMORY_CONFIG',
-      payload: { tokenBudget: memoryTokenBudget, singleMemoryInjection, customMemoryEnabled, customMemoryPrompt: prompt, popupDefaultSelectAll, autoContinueEnabled },
+  const handleCustomMemoryEnabledChange = (enabled: boolean) =>
+    patchMemoryConfig({
+      customMemoryEnabled: enabled,
+      customMemoryPrompt: customMemoryPrompt.trim() ? customMemoryPrompt : DEFAULT_CUSTOM_MEMORY_PROMPT,
     });
-  };
+
+  const handleCustomMemoryPromptChange = (prompt: string) =>
+    patchMemoryConfig({ customMemoryPrompt: prompt });
 
   const handleFeatureVisibilityChange = (key: keyof FeatureVisibility, enabled: boolean) => {
     const next = { ...featureVisibility, [key]: enabled };
@@ -775,39 +789,7 @@ export default function SettingsPage() {
         </h2>
 
         <div className="ds-surface-panel rounded-xl p-4 space-y-3">
-          {/*
-            @Deprecated 2026-11-20 Expert 模式已停用（DeepSeek 内部已优化提示词，
-            插件侧的 model_type 覆盖不再需要）。开关 UI 与注入侧覆盖逻辑均已停用，
-            实现保留在此以便回退；确认无需回退后可删除本注释块、
-            `expertMode` / `handleExpertToggle` 状态与 `SET_MODEL_TYPE` 消息。
-
-          <div className="flex justify-between items-center">
-            <div>
-              <div className="text-xs font-medium" style={{ color: 'var(--ds-text)' }}>
-                Expert 模式
-              </div>
-              <div className="text-[11px] mt-0.5" style={{ color: 'var(--ds-text-tertiary)' }}>
-                使用 DeepSeek Expert 模型进行对话
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => handleExpertToggle(!expertMode)}
-              aria-pressed={expertMode}
-              className="relative shrink-0 w-10 h-[22px] rounded-full transition-colors duration-200"
-              style={{
-                background: expertMode ? 'var(--ds-blue)' : 'var(--ds-border)',
-              }}
-            >
-              <span
-                className="absolute top-[3px] left-[3px] w-4 h-4 rounded-full bg-white shadow transition-transform duration-200"
-                style={{
-                  transform: expertMode ? 'translateX(18px)' : 'translateX(0)',
-                }}
-              />
-            </button>
-          </div>
-          */}
+          {/* @Archived: [2026-12-07] Expert 模式开关已停用，见 docs/archive/removed/SettingsPage.deprecated-ui.txt */}
 
           <div className="border-t pt-3 space-y-3" style={{ borderColor: 'var(--ds-border)' }}>
             <div className="flex justify-between items-center">
@@ -911,40 +893,7 @@ export default function SettingsPage() {
             </button>
           </div>
 
-          {/*
-            @Deprecated 2026-11-20 记忆弹窗已改为单选（一次只插入一条 `#名称`），
-            「默认全选」失去意义，开关停用；`popupDefaultSelectAll` 配置字段保留以兼容旧数据。
-            确认无需回退后可删除本注释块与 `popupDefaultSelectAll` 状态。
-
-{!customMemoryEnabled && (
-            <div className="border-t pt-3 flex justify-between items-center" style={{ borderColor: 'var(--ds-border)' }}>
-              <div>
-                <div className="text-xs font-medium" style={{ color: 'var(--ds-text)' }}>
-                  记忆弹窗默认全选
-                </div>
-                <div className="text-[11px] mt-0.5" style={{ color: 'var(--ds-text-tertiary)' }}>
-                  关闭时（默认）弹窗不勾选任何记忆，需手动选择后才注入
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => handlePopupDefaultSelectAllChange(!popupDefaultSelectAll)}
-                aria-pressed={popupDefaultSelectAll}
-                className="relative shrink-0 w-10 h-[22px] rounded-full transition-colors duration-200"
-                style={{
-                  background: popupDefaultSelectAll ? 'var(--ds-blue)' : 'var(--ds-border)',
-                }}
-              >
-                <span
-                  className="absolute top-[3px] left-[3px] w-4 h-4 rounded-full bg-white shadow transition-transform duration-200"
-                  style={{
-                    transform: popupDefaultSelectAll ? 'translateX(18px)' : 'translateX(0)',
-                  }}
-                />
-              </button>
-            </div>
-          )}
-          */}
+          {/* @Archived: [2026-12-07] 记忆弹窗默认全选已停用，见 docs/archive/removed/SettingsPage.deprecated-ui.txt */}
 
           {!customMemoryEnabled && (
             <div className="border-t pt-3" style={{ borderColor: 'var(--ds-border)' }}>
@@ -989,6 +938,70 @@ export default function SettingsPage() {
               </div>
             </div>
           )}
+        </div>
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="text-[13px] font-medium" style={{ color: 'var(--ds-text)' }}>
+          自动请求
+        </h2>
+
+        <div className="ds-surface-panel rounded-xl p-4 space-y-3">
+          <div className="flex justify-between items-center">
+            <div>
+              <div className="text-xs font-medium" style={{ color: 'var(--ds-text)' }}>
+                允许扩展自动发起请求
+              </div>
+              <div className="text-[11px] mt-0.5" style={{ color: 'var(--ds-text-tertiary)' }}>
+                关闭后扩展不再自动发送任何请求（含自动续聊、会话列表拉取、历史/删除/重命名）。
+                频繁自动请求会连带触发 DeepSeek 自身的请求上报，存在账号风控风险
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleRequestGuardToggle(!requestGuard.autoRequestsEnabled)}
+              aria-pressed={requestGuard.autoRequestsEnabled}
+              className="relative shrink-0 w-10 h-[22px] rounded-full transition-colors duration-200"
+              style={{
+                background: requestGuard.autoRequestsEnabled ? 'var(--ds-blue)' : 'var(--ds-border)',
+              }}
+            >
+              <span
+                className="absolute top-[3px] left-[3px] w-4 h-4 rounded-full bg-white shadow transition-transform duration-200"
+                style={{
+                  transform: requestGuard.autoRequestsEnabled ? 'translateX(18px)' : 'translateX(0)',
+                }}
+              />
+            </button>
+          </div>
+
+          <div
+            className="border-t pt-3 flex justify-between items-center"
+            style={{ borderColor: 'var(--ds-border)', opacity: requestGuard.autoRequestsEnabled ? 1 : 0.5 }}
+          >
+            <div>
+              <div className="text-xs font-medium" style={{ color: 'var(--ds-text)' }}>
+                请求最小间隔
+              </div>
+              <div className="text-[11px] mt-0.5" style={{ color: 'var(--ds-text-tertiary)' }}>
+                两次自动请求之间的最短间隔（秒），会叠加随机抖动。间隔越大越安全，建议不低于 3 秒
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <input
+                type="number"
+                min={MIN_INTERVAL_FLOOR_MS / 1000}
+                max={MIN_INTERVAL_CEIL_MS / 1000}
+                step={1}
+                disabled={!requestGuard.autoRequestsEnabled}
+                value={Math.round(requestGuard.minIntervalMs / 1000)}
+                onChange={(e) => handleRequestIntervalChange(e.target.value)}
+                className="w-16 px-2 py-1.5 text-xs rounded-lg border text-center tabular-nums outline-none transition-colors focus:border-[var(--ds-blue)]"
+                style={{ background: 'var(--ds-bg)', borderColor: 'var(--ds-border)', color: 'var(--ds-text)' }}
+              />
+              <span className="text-[11px]" style={{ color: 'var(--ds-text-tertiary)' }}>秒</span>
+            </div>
+          </div>
         </div>
       </section>
 

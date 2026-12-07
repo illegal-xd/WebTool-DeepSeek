@@ -1,0 +1,76 @@
+从 entrypoints/sidepanel/pages/SettingsPage.tsx 归档（2026-12-07）。
+两处 @Deprecated 注释掉的 UI 块，已确认无运行时作用（处于 JSX 注释内）。
+回滚：按原位置粘回对应 section 即可。
+
+===== [1] Expert 模式开关（模型设置 section）=====
+          {/*
+            @Deprecated 2026-11-20 Expert 模式已停用（DeepSeek 内部已优化提示词，
+            插件侧的 model_type 覆盖不再需要）。开关 UI 与注入侧覆盖逻辑均已停用，
+            实现保留在此以便回退；确认无需回退后可删除本注释块、
+            `expertMode` / `handleExpertToggle` 状态与 `SET_MODEL_TYPE` 消息。
+
+          <div className="flex justify-between items-center">
+            <div>
+              <div className="text-xs font-medium" style={{ color: 'var(--ds-text)' }}>
+                Expert 模式
+              </div>
+              <div className="text-[11px] mt-0.5" style={{ color: 'var(--ds-text-tertiary)' }}>
+                使用 DeepSeek Expert 模型进行对话
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleExpertToggle(!expertMode)}
+              aria-pressed={expertMode}
+              className="relative shrink-0 w-10 h-[22px] rounded-full transition-colors duration-200"
+              style={{
+                background: expertMode ? 'var(--ds-blue)' : 'var(--ds-border)',
+              }}
+            >
+              <span
+                className="absolute top-[3px] left-[3px] w-4 h-4 rounded-full bg-white shadow transition-transform duration-200"
+                style={{
+                  transform: expertMode ? 'translateX(18px)' : 'translateX(0)',
+                }}
+              />
+            </button>
+          </div>
+          */}
+
+
+===== [2] 记忆弹窗默认全选开关（模型设置 section）=====
+          {/*
+            @Deprecated 2026-11-20 记忆弹窗已改为单选（一次只插入一条 `#名称`），
+            「默认全选」失去意义，开关停用；`popupDefaultSelectAll` 配置字段保留以兼容旧数据。
+            确认无需回退后可删除本注释块与 `popupDefaultSelectAll` 状态。
+
+{!customMemoryEnabled && (
+            <div className="border-t pt-3 flex justify-between items-center" style={{ borderColor: 'var(--ds-border)' }}>
+              <div>
+                <div className="text-xs font-medium" style={{ color: 'var(--ds-text)' }}>
+                  记忆弹窗默认全选
+                </div>
+                <div className="text-[11px] mt-0.5" style={{ color: 'var(--ds-text-tertiary)' }}>
+                  关闭时（默认）弹窗不勾选任何记忆，需手动选择后才注入
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => handlePopupDefaultSelectAllChange(!popupDefaultSelectAll)}
+                aria-pressed={popupDefaultSelectAll}
+                className="relative shrink-0 w-10 h-[22px] rounded-full transition-colors duration-200"
+                style={{
+                  background: popupDefaultSelectAll ? 'var(--ds-blue)' : 'var(--ds-border)',
+                }}
+              >
+                <span
+                  className="absolute top-[3px] left-[3px] w-4 h-4 rounded-full bg-white shadow transition-transform duration-200"
+                  style={{
+                    transform: popupDefaultSelectAll ? 'translateX(18px)' : 'translateX(0)',
+                  }}
+                />
+              </button>
+            </div>
+          )}
+          */}
+

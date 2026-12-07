@@ -14,6 +14,7 @@ const backgroundSource = read('entrypoints/background.ts');
 const fetchHookSource = read('core/interceptor/fetch-hook.ts');
 const sseParserSource = read('core/interceptor/sse-parser.ts');
 const apiSource = read('core/conversation/api.ts');
+const guardSource = read('core/request-guard.ts');
 const configSource = read('core/memory/config.ts');
 const conversationPageSource = read('entrypoints/sidepanel/pages/ConversationPage.tsx');
 const constantsSource = read('core/constants.ts');
@@ -62,8 +63,12 @@ test('发送失败不重置轮次计数，且清掉输入框残留', () => {
   assert.match(contentSource, /if \(textarea\.value\.trim\(\) === text\.trim\(\)\) \{/, '失败时要清掉残留的占位文本');
 });
 
-test('续聊发送前有随机人类级延迟，且切会话/用户插话/关开关会放弃', () => {
-  assert.match(contentSource, /2000 \+ Math\.random\(\) \* 3000/, '发送前应有 2–5s 随机延迟');
+test('续聊发送前有统一闸门（总开关 + 最小间隔），切会话/用户插话/关开关会放弃', () => {
+  assert.match(guardSource, /const gap = config\.minIntervalMs \+ Math\.random\(\)/, '闸门要有随机抖动');
+  assert.match(guardSource, /let queue: Promise<void> = Promise\.resolve\(\);/, '闸门必须是 FIFO 队列，不能靠时间戳推测');
+  assert.match(guardSource, /if \(automatic && !config\.autoRequestsEnabled\) return false;/, '总开关关闭时必须拒绝自动发包');
+  assert.match(guardSource, /export const DEFAULT_REQUEST_GUARD_CONFIG: RequestGuardConfig = \{\n  autoRequestsEnabled: true,\n  minIntervalMs: 3000,/, '默认间隔不得低于 3s');
+  assert.match(contentSource, /const allowed = await acquireAutoRequestSlot\(\);/, '自动续聊发送前必须过闸门');
   assert.match(contentSource, /\|\| turnSeq !== turnSeqBeforeWait/, '等待期间用户插话也要放弃');
   assert.match(contentSource, /if \(autoContinueEnabled && !enabled\)/, '关闭开关时要作废挂起的续聊');
 });
@@ -80,7 +85,7 @@ test('会话列表截断有提示，批量操作有上限', () => {
   assert.match(backgroundSource, /const MAX_BULK_SESSION_OPERATIONS = 50;/, '后台要有批量上限');
   assert.match(conversationPageSource, /const MAX_BULK_SESSION_OPERATIONS = 50;/, 'UI 要有批量上限');
   assert.match(conversationPageSource, /\{truncated && \(/, 'UI 要显示截断提示');
-  assert.match(apiSource, /const gap = API_MIN_INTERVAL_MS \+ Math\.random\(\) \* API_JITTER_MS;/, '节流要有随机抖动');
+  assert.match(apiSource, /if \(!\(await acquireAutoRequestSlot\(\{ automatic: options\?\.automatic !== false \}\)\)\)/, '所有请求必须过统一闸门');
 });
 
 test('切对话与页面桥接的边界处理', () => {
@@ -107,12 +112,11 @@ test('fetch hook 安装幂等', () => {
   assert.match(fetchHookSource, /if \(scope\[HOOK_INSTALLED_FLAG\] === true\) return;/, '重复安装必须直接返回');
 });
 
-test('私有 Web 接口统一节流、分页有上限、版本号不写死', () => {
-  assert.match(apiSource, /const API_MIN_INTERVAL_MS = 600;/);
-  assert.match(apiSource, /await waitForApiSlot\(\);/, '所有请求必须排队');
-  assert.match(apiSource, /let apiQueue: Promise<void> = Promise\.resolve\(\);/, '节流必须是 FIFO 队列，不能靠时间戳推测');
-  assert.match(apiSource, /const MAX_SESSION_PAGES = 20;/, '分页上限应为 20');
-  assert.doesNotMatch(apiSource, /safety < 100/, '不得再出现 100 页翻页');
+test('私有 Web 接口统一过闸门、分页有上限、版本号不写死', () => {
+  assert.match(apiSource, /import \{ AutoRequestDisabledError, acquireAutoRequestSlot \} from '\.\.\/request-guard';/);
+  assert.match(apiSource, /acquireAutoRequestSlot\(\{ automatic: options\?\.automatic !== false \}\)/, '所有请求必须排队');
+  assert.match(apiSource, /const MAX_SESSION_PAGES = 10;/, '分页上限应为 10');
+  assert.doesNotMatch(apiSource, /API_MIN_INTERVAL_MS|apiQueue|waitForApiSlot/, '节流不得在 api 内重复实现，避免两处节流叠加');
   assert.match(apiSource, /function getAppVersion\(\): string/, '版本号要从页面请求里取');
   assert.doesNotMatch(apiSource, /'X-App-Version': '2\.0\.0'/, '不得硬编码版本号到请求头');
 });
